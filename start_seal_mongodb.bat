@@ -1,0 +1,3 @@
+@echo off
+echo Starting MongoDB for SEAL Assessment Portal on port 27018...
+mongod --dbpath "C:\data\seal_db" --port 27018 --bind_ip 127.0.0.1
