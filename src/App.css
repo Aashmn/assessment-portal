@@ -2842,8 +2842,8 @@
    SHARED PAGE STYLES (About, Solutions, Contact)
    ======================================== */
 
-/* Legacy Page Header - keeping for backward compatibility */
-.page-header {
+/* Public Page Header - for About, Solutions, Contact pages */
+.public-page-header {
   position: fixed;
   top: 0;
   left: 0;
