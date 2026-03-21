@@ -18,7 +18,7 @@ connectDB();
 // Middleware
 const corsOptions = {
   origin: process.env.NODE_ENV === 'production' 
-    ? ['https://assessment01portal.netlify.app', process.env.FRONTEND_URL].filter(Boolean)
+    ? ['https://sealassessment-rm.netlify.app', 'https://assessment01portal.netlify.app', process.env.FRONTEND_URL].filter(Boolean)
     : '*',
   credentials: true
 };

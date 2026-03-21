@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Separator from '@radix-ui/react-separator';
@@ -29,6 +29,12 @@ function Layout({ children }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const location = useLocation();
+  const navigate = useNavigate();
+
+  const handleLogout = () => {
+    localStorage.removeItem('isAdminLoggedIn');
+    navigate('/admin/login');
+  };
 
   const isActive = (path) => {
     return location.pathname === path || location.pathname.startsWith(path + '/');
@@ -176,7 +182,7 @@ function Layout({ children }) {
                     Team
                   </DropdownMenu.Item>
                   <Separator.Root className="dropdown-separator" />
-                  <DropdownMenu.Item className="dropdown-item logout">
+                  <DropdownMenu.Item className="dropdown-item logout" onClick={handleLogout}>
                     <LogOut size={16} />
                     Logout
                   </DropdownMenu.Item>
