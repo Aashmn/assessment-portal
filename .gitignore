@@ -25,7 +25,11 @@ dist-ssr
 
 # Environment files
 server/.env
+client/.env
 .env
+
+# Documentation (local only)
+docs/
 
 # Netlify
 .netlify

@@ -1,50 +1,43 @@
 const express = require('express');
 const router = express.Router();
-const { 
-  Report, 
-  AssessmentAssignment, 
-  AssessmentResult,
-  WorkshopCandidate,
-  Workshop
-} = require('../models');
+const prisma = require('../lib/prisma');
 
 // GET all reports
 router.get('/', async (req, res) => {
   try {
-    const { status, reportType, page = 1, limit = 20 } = req.query;
+    const { page = 1, limit = 20 } = req.query;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
     
-    const query = {};
-    if (status) query.status = status;
-    if (reportType) query.reportType = reportType;
-    
-    const reports = await Report.find(query)
-      .populate({
-        path: 'assignmentId',
-        populate: [
-          { 
-            path: 'workshopCandidateId',
-            populate: [
-              { path: 'candidateId', select: 'name email designation department' },
-              { path: 'workshopId', select: 'name clientId' }
-            ]
-          },
-          { path: 'assessmentVersionId', select: 'versionNumber' }
-        ]
-      })
-      .sort({ generatedAt: -1 })
-      .skip((page - 1) * limit)
-      .limit(parseInt(limit));
-    
-    const total = await Report.countDocuments(query);
+    const [reports, total] = await Promise.all([
+      prisma.report.findMany({
+        include: {
+          assignment: {
+            include: {
+              workshopCandidate: {
+                include: {
+                  candidate: { select: { name: true, email: true, designation: true, department: true } },
+                  workshop: { select: { name: true, clientId: true } }
+                }
+              },
+              assessmentVersion: { select: { versionNumber: true } }
+            }
+          }
+        },
+        orderBy: { generatedAt: 'desc' },
+        skip,
+        take: parseInt(limit)
+      }),
+      prisma.report.count()
+    ]);
     
     res.json({
       success: true,
-      data: reports,
+      data: reports.map(r => ({ ...r, assignmentId: r.assignment })),
       pagination: {
         page: parseInt(page),
         limit: parseInt(limit),
         total,
-        pages: Math.ceil(total / limit)
+        pages: Math.ceil(total / parseInt(limit))
       }
     });
   } catch (error) {
@@ -55,38 +48,34 @@ router.get('/', async (req, res) => {
 // GET single report
 router.get('/:id', async (req, res) => {
   try {
-    const report = await Report.findById(req.params.id)
-      .populate({
-        path: 'assignmentId',
-        populate: [
-          { 
-            path: 'workshopCandidateId',
-            populate: [
-              { path: 'candidateId' },
-              { path: 'workshopId', populate: { path: 'clientId' } }
-            ]
-          },
-          { 
-            path: 'assessmentVersionId', 
-            populate: { path: 'assessmentId' }
+    const report = await prisma.report.findUnique({
+      where: { id: req.params.id },
+      include: {
+        assignment: {
+          include: {
+            workshopCandidate: {
+              include: {
+                candidate: true,
+                workshop: { include: { client: true } }
+              }
+            },
+            assessmentVersion: { include: { assessment: true } },
+            results: true
           }
-        ]
-      });
+        }
+      }
+    });
     
     if (!report) {
       return res.status(404).json({ success: false, error: 'Report not found' });
     }
     
-    // Get detailed results
-    const results = await AssessmentResult.find({ 
-      assignmentId: report.assignmentId._id 
-    });
-    
     res.json({
       success: true,
       data: {
-        ...report.toObject(),
-        results
+        ...report,
+        assignmentId: report.assignment,
+        results: report.assignment.results
       }
     });
   } catch (error) {
@@ -97,15 +86,19 @@ router.get('/:id', async (req, res) => {
 // POST generate report for assignment
 router.post('/generate/:assignmentId', async (req, res) => {
   try {
-    const assignment = await AssessmentAssignment.findById(req.params.assignmentId)
-      .populate({
-        path: 'workshopCandidateId',
-        populate: [
-          { path: 'candidateId' },
-          { path: 'workshopId' }
-        ]
-      })
-      .populate('assessmentVersionId');
+    const assignment = await prisma.assessmentAssignment.findUnique({
+      where: { id: req.params.assignmentId },
+      include: {
+        workshopCandidate: {
+          include: {
+            candidate: true,
+            workshop: true
+          }
+        },
+        assessmentVersion: true,
+        results: true
+      }
+    });
     
     if (!assignment) {
       return res.status(404).json({ success: false, error: 'Assignment not found' });
@@ -116,13 +109,12 @@ router.post('/generate/:assignmentId', async (req, res) => {
     }
     
     // Check if report already exists
-    const existingReport = await Report.findOne({ assignmentId: assignment._id });
+    const existingReport = await prisma.report.findFirst({ where: { assignmentId: assignment.id } });
     if (existingReport) {
       return res.status(400).json({ success: false, error: 'Report already exists', data: existingReport });
     }
     
-    // Get results
-    const results = await AssessmentResult.find({ assignmentId: assignment._id });
+    const results = assignment.results;
     
     // Build report sections
     const pillarDetails = results.map(r => ({
@@ -142,32 +134,22 @@ router.post('/generate/:assignmentId', async (req, res) => {
       .filter(r => ['HOSTILE', 'PASSIVE', 'FOUNDATIONAL', 'EMERGING'].includes(r.bandName))
       .map(r => `${r.pillar.toLowerCase()} needs improvement`);
     
-    const candidateName = assignment.workshopCandidateId.candidateId.name;
+    const candidateName = assignment.workshopCandidate.candidate.name;
     const totalScore = results.reduce((sum, r) => sum + r.rawScore, 0);
     const avgBand = results[0]?.bandName || 'PARTICIPATIVE';
     
-    const report = new Report({
-      assignmentId: assignment._id,
-      reportType: 'INDIVIDUAL',
-      sections: {
+    const report = await prisma.report.create({
+      data: {
+        assignmentId: assignment.id,
         executiveSummary: `${candidateName} demonstrates ${avgBand.toLowerCase()} behavioral alignment with a total score of ${totalScore}. The assessment reveals specific areas of strength and opportunities for development across the four AOIO pillars.`,
         strengths: strengths.length > 0 ? strengths : ['Shows potential for growth'],
         watchOuts: watchOuts.length > 0 ? watchOuts : ['Continue developing all areas'],
-        recommendations: results.slice(0, 3).flatMap(r => r.recommendedActions.slice(0, 1)),
-        pillarDetails
-      },
-      status: 'GENERATED'
+        recommendations: results.slice(0, 3).flatMap(r => (r.recommendedActions || []).slice(0, 1)),
+        pillarDetails: pillarDetails,
+        generatedAt: new Date(),
+        releasedAt: assignment.workshopCandidate.workshop.reportReleaseRule === 'IMMEDIATE' ? new Date() : null
+      }
     });
-    
-    await report.save();
-    
-    // Check workshop release rule
-    const workshop = assignment.workshopCandidateId.workshopId;
-    if (workshop.reportReleaseRule === 'IMMEDIATE') {
-      report.status = 'RELEASED';
-      report.releasedAt = new Date();
-      await report.save();
-    }
     
     res.status(201).json({ success: true, data: report });
   } catch (error) {
@@ -178,21 +160,22 @@ router.post('/generate/:assignmentId', async (req, res) => {
 // PUT release report
 router.put('/:id/release', async (req, res) => {
   try {
-    const report = await Report.findById(req.params.id);
+    const report = await prisma.report.findUnique({ where: { id: req.params.id } });
     
     if (!report) {
       return res.status(404).json({ success: false, error: 'Report not found' });
     }
     
-    if (report.status === 'RELEASED') {
+    if (report.releasedAt) {
       return res.status(400).json({ success: false, error: 'Report already released' });
     }
     
-    report.status = 'RELEASED';
-    report.releasedAt = new Date();
-    await report.save();
+    const updated = await prisma.report.update({
+      where: { id: req.params.id },
+      data: { releasedAt: new Date() }
+    });
     
-    res.json({ success: true, data: report });
+    res.json({ success: true, data: updated });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -201,29 +184,24 @@ router.put('/:id/release', async (req, res) => {
 // GET reports by workshop
 router.get('/workshop/:workshopId', async (req, res) => {
   try {
-    const workshopCandidates = await WorkshopCandidate.find({ 
-      workshopId: req.params.workshopId 
-    });
-    
-    const workshopCandidateIds = workshopCandidates.map(wc => wc._id);
-    
-    const assignments = await AssessmentAssignment.find({
-      workshopCandidateId: { $in: workshopCandidateIds }
-    });
-    
-    const assignmentIds = assignments.map(a => a._id);
-    
-    const reports = await Report.find({
-      assignmentId: { $in: assignmentIds }
-    }).populate({
-      path: 'assignmentId',
-      populate: {
-        path: 'workshopCandidateId',
-        populate: { path: 'candidateId', select: 'name email designation' }
+    const reports = await prisma.report.findMany({
+      where: {
+        assignment: {
+          workshopCandidate: { workshopId: req.params.workshopId }
+        }
+      },
+      include: {
+        assignment: {
+          include: {
+            workshopCandidate: {
+              include: { candidate: { select: { name: true, email: true, designation: true } } }
+            }
+          }
+        }
       }
     });
     
-    res.json({ success: true, data: reports });
+    res.json({ success: true, data: reports.map(r => ({ ...r, assignmentId: r.assignment })) });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -232,33 +210,30 @@ router.get('/workshop/:workshopId', async (req, res) => {
 // GET reports by client
 router.get('/client/:clientId', async (req, res) => {
   try {
-    const workshops = await Workshop.find({ clientId: req.params.clientId });
-    const workshopIds = workshops.map(w => w._id);
-    
-    const workshopCandidates = await WorkshopCandidate.find({ 
-      workshopId: { $in: workshopIds }
+    const reports = await prisma.report.findMany({
+      where: {
+        assignment: {
+          workshopCandidate: {
+            workshop: { clientId: req.params.clientId }
+          }
+        }
+      },
+      include: {
+        assignment: {
+          include: {
+            workshopCandidate: {
+              include: {
+                candidate: { select: { name: true, email: true, designation: true, department: true } },
+                workshop: { select: { name: true } }
+              }
+            }
+          }
+        }
+      },
+      orderBy: { generatedAt: 'desc' }
     });
-    const workshopCandidateIds = workshopCandidates.map(wc => wc._id);
     
-    const assignments = await AssessmentAssignment.find({
-      workshopCandidateId: { $in: workshopCandidateIds }
-    });
-    const assignmentIds = assignments.map(a => a._id);
-    
-    const reports = await Report.find({
-      assignmentId: { $in: assignmentIds }
-    }).populate({
-      path: 'assignmentId',
-      populate: {
-        path: 'workshopCandidateId',
-        populate: [
-          { path: 'candidateId', select: 'name email designation department' },
-          { path: 'workshopId', select: 'name' }
-        ]
-      }
-    }).sort({ generatedAt: -1 });
-    
-    res.json({ success: true, data: reports });
+    res.json({ success: true, data: reports.map(r => ({ ...r, assignmentId: r.assignment })) });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { Candidate, WorkshopCandidate, AssessmentAssignment } = require('../models');
+const prisma = require('../lib/prisma');
 
 // Generate random access key in XXX-XXX format
 const generateAccessKey = () => {
@@ -16,7 +16,7 @@ const getUniqueAccessKey = async () => {
   let exists = true;
   while (exists) {
     accessKey = generateAccessKey();
-    const existing = await Candidate.findOne({ accessKey });
+    const existing = await prisma.candidate.findFirst({ where: { accessKey } });
     exists = !!existing;
   }
   return accessKey;
@@ -26,25 +26,29 @@ const getUniqueAccessKey = async () => {
 router.get('/', async (req, res) => {
   try {
     const { clientId, status, search, page = 1, limit = 50 } = req.query;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
     
-    const query = {};
-    if (clientId) query.clientId = clientId;
-    if (status) query.status = status;
+    const where = {};
+    if (clientId) where.clientId = clientId;
+    if (status) where.status = status;
     if (search) {
-      query.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } },
-        { department: { $regex: search, $options: 'i' } }
+      where.OR = [
+        { name: { contains: search, mode: 'insensitive' } },
+        { email: { contains: search, mode: 'insensitive' } },
+        { department: { contains: search, mode: 'insensitive' } }
       ];
     }
     
-    const candidates = await Candidate.find(query)
-      .populate('clientId', 'name')
-      .sort({ createdAt: -1 })
-      .skip((page - 1) * limit)
-      .limit(parseInt(limit));
-    
-    const total = await Candidate.countDocuments(query);
+    const [candidates, total] = await Promise.all([
+      prisma.candidate.findMany({
+        where,
+        include: { client: { select: { id: true, name: true } } },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: parseInt(limit)
+      }),
+      prisma.candidate.count({ where })
+    ]);
     
     res.json({
       success: true,
@@ -53,7 +57,7 @@ router.get('/', async (req, res) => {
         page: parseInt(page),
         limit: parseInt(limit),
         total,
-        pages: Math.ceil(total / limit)
+        pages: Math.ceil(total / parseInt(limit))
       }
     });
   } catch (error) {
@@ -64,25 +68,27 @@ router.get('/', async (req, res) => {
 // GET single candidate
 router.get('/:id', async (req, res) => {
   try {
-    const candidate = await Candidate.findById(req.params.id)
-      .populate('clientId', 'name');
+    const candidate = await prisma.candidate.findUnique({
+      where: { id: req.params.id },
+      include: {
+        client: { select: { id: true, name: true } },
+        workshopCandidates: {
+          include: {
+            workshop: { select: { id: true, name: true, status: true, startDatetime: true, endDatetime: true } }
+          }
+        }
+      }
+    });
     
     if (!candidate) {
       return res.status(404).json({ success: false, error: 'Candidate not found' });
     }
     
-    // Get workshop participation
-    const workshopParticipations = await WorkshopCandidate.find({ candidateId: candidate._id })
-      .populate({
-        path: 'workshopId',
-        select: 'name status startDatetime endDatetime'
-      });
-    
     res.json({
       success: true,
       data: {
-        ...candidate.toObject(),
-        workshopParticipations
+        ...candidate,
+        workshopParticipations: candidate.workshopCandidates
       }
     });
   } catch (error) {
@@ -93,10 +99,13 @@ router.get('/:id', async (req, res) => {
 // POST create candidate
 router.post('/', async (req, res) => {
   try {
-    // Generate unique access key
     const accessKey = await getUniqueAccessKey();
-    const candidate = new Candidate({ ...req.body, accessKey });
-    await candidate.save();
+    const candidate = await prisma.candidate.create({
+      data: {
+        ...req.body,
+        accessKey
+      }
+    });
     res.status(201).json({ success: true, data: candidate });
   } catch (error) {
     res.status(400).json({ success: false, error: error.message });
@@ -112,17 +121,19 @@ router.post('/bulk', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Candidates array is required' });
     }
     
-    const candidatesWithClient = candidates.map(c => ({
-      ...c,
-      clientId
-    }));
-    
-    const result = await Candidate.insertMany(candidatesWithClient, { ordered: false });
+    const createdCandidates = [];
+    for (const c of candidates) {
+      const accessKey = await getUniqueAccessKey();
+      const candidate = await prisma.candidate.create({
+        data: { ...c, clientId, accessKey }
+      });
+      createdCandidates.push(candidate);
+    }
     
     res.status(201).json({
       success: true,
-      data: result,
-      count: result.length
+      data: createdCandidates,
+      count: createdCandidates.length
     });
   } catch (error) {
     res.status(400).json({ success: false, error: error.message });
@@ -132,18 +143,15 @@ router.post('/bulk', async (req, res) => {
 // PUT update candidate
 router.put('/:id', async (req, res) => {
   try {
-    const candidate = await Candidate.findByIdAndUpdate(
-      req.params.id,
-      req.body,
-      { new: true, runValidators: true }
-    );
-    
-    if (!candidate) {
-      return res.status(404).json({ success: false, error: 'Candidate not found' });
-    }
-    
+    const candidate = await prisma.candidate.update({
+      where: { id: req.params.id },
+      data: req.body
+    });
     res.json({ success: true, data: candidate });
   } catch (error) {
+    if (error.code === 'P2025') {
+      return res.status(404).json({ success: false, error: 'Candidate not found' });
+    }
     res.status(400).json({ success: false, error: error.message });
   }
 });
@@ -153,38 +161,33 @@ router.get('/:id/workshop-assignments', async (req, res) => {
   try {
     const candidateId = req.params.id;
     
-    // Find all workshop participations for this candidate
-    const workshopAssignments = await WorkshopCandidate.find({ 
-      candidateId,
-      status: { $in: ['INVITED', 'IN_PROGRESS'] }
-    }).populate({
-      path: 'workshopId',
-      select: 'name status',
-      match: { status: 'ACTIVE' }
+    const workshopAssignments = await prisma.workshopCandidate.findMany({
+      where: {
+        candidateId,
+        status: { in: ['INVITED', 'IN_PROGRESS'] },
+        workshop: { status: 'ACTIVE' }
+      },
+      include: {
+        workshop: { select: { name: true, status: true } },
+        assessmentAssignments: {
+          include: {
+            assessmentVersion: {
+              include: { assessment: { select: { name: true, code: true } } }
+            }
+          }
+        }
+      }
     });
     
-    // Filter out null workshopId (inactive workshops)
-    const activeAssignments = workshopAssignments.filter(wa => wa.workshopId);
-    
-    // Get assessment assignments for each workshop candidate
-    const assignmentsWithAssessments = await Promise.all(
-      activeAssignments.map(async (wa) => {
-        const assessments = await AssessmentAssignment.find({ workshopCandidateId: wa._id })
-          .populate({
-            path: 'assessmentVersionId',
-            populate: { path: 'assessmentId', select: 'name code' }
-          });
-        return {
-          workshopName: wa.workshopId.name,
-          workshopStatus: wa.workshopId.status,
-          candidateStatus: wa.status,
-          assessments: assessments.map(a => ({
-            name: a.assessmentVersionId?.assessmentId?.name || 'Unknown',
-            status: a.status
-          }))
-        };
-      })
-    );
+    const assignmentsWithAssessments = workshopAssignments.map(wa => ({
+      workshopName: wa.workshop.name,
+      workshopStatus: wa.workshop.status,
+      candidateStatus: wa.status,
+      assessments: wa.assessmentAssignments.map(a => ({
+        name: a.assessmentVersion?.assessment?.name || 'Unknown',
+        status: a.status
+      }))
+    }));
     
     res.json({
       success: true,
@@ -201,36 +204,40 @@ router.put('/:id/deactivate', async (req, res) => {
   try {
     const candidateId = req.params.id;
     
-    // Update candidate status
-    const candidate = await Candidate.findByIdAndUpdate(
-      candidateId,
-      { status: 'inactive' },
-      { new: true }
-    );
+    const candidate = await prisma.candidate.update({
+      where: { id: candidateId },
+      data: { status: 'inactive' }
+    });
     
-    if (!candidate) {
-      return res.status(404).json({ success: false, error: 'Candidate not found' });
-    }
+    // Pause all workshop participations
+    await prisma.workshopCandidate.updateMany({
+      where: {
+        candidateId,
+        status: { in: ['NOT_INVITED', 'INVITED', 'IN_PROGRESS'] }
+      },
+      data: { status: 'PAUSED' }
+    });
     
-    // Pause all workshop participations (including not_invited)
-    await WorkshopCandidate.updateMany(
-      { candidateId, status: { $in: ['NOT_INVITED', 'INVITED', 'IN_PROGRESS'] } },
-      { status: 'PAUSED' }
-    );
+    // Get workshop candidate IDs
+    const wcIds = await prisma.workshopCandidate.findMany({
+      where: { candidateId },
+      select: { id: true }
+    });
     
     // Pause all active assessment assignments
-    await AssessmentAssignment.updateMany(
-      { 
-        workshopCandidateId: { 
-          $in: (await WorkshopCandidate.find({ candidateId })).map(wc => wc._id) 
-        },
-        status: { $in: ['PENDING', 'IN_PROGRESS'] }
+    await prisma.assessmentAssignment.updateMany({
+      where: {
+        workshopCandidateId: { in: wcIds.map(wc => wc.id) },
+        status: { in: ['ASSIGNED', 'IN_PROGRESS'] }
       },
-      { status: 'PAUSED' }
-    );
+      data: { status: 'PAUSED' }
+    });
     
     res.json({ success: true, data: candidate });
   } catch (error) {
+    if (error.code === 'P2025') {
+      return res.status(404).json({ success: false, error: 'Candidate not found' });
+    }
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -240,39 +247,43 @@ router.put('/:id/activate', async (req, res) => {
   try {
     const candidateId = req.params.id;
     
-    // Update candidate status
-    const candidate = await Candidate.findByIdAndUpdate(
-      candidateId,
-      { status: 'active' },
-      { new: true }
-    );
+    const candidate = await prisma.candidate.update({
+      where: { id: candidateId },
+      data: { status: 'active' }
+    });
     
-    if (!candidate) {
-      return res.status(404).json({ success: false, error: 'Candidate not found' });
-    }
+    // Resume paused workshop participations
+    const pausedParticipations = await prisma.workshopCandidate.findMany({
+      where: { candidateId, status: 'PAUSED' }
+    });
     
-    // Resume paused workshop participations - restore correct status based on invitedAt
-    const pausedParticipations = await WorkshopCandidate.find({ candidateId, status: 'PAUSED' });
     for (const wc of pausedParticipations) {
-      // If invitedAt is set, they were invited before being paused
-      // Otherwise, they were never invited (NOT_INVITED)
       const restoredStatus = wc.invitedAt ? 'INVITED' : 'NOT_INVITED';
-      await WorkshopCandidate.findByIdAndUpdate(wc._id, { status: restoredStatus });
+      await prisma.workshopCandidate.update({
+        where: { id: wc.id },
+        data: { status: restoredStatus }
+      });
     }
     
     // Resume paused assessment assignments
-    await AssessmentAssignment.updateMany(
-      { 
-        workshopCandidateId: { 
-          $in: (await WorkshopCandidate.find({ candidateId })).map(wc => wc._id) 
-        },
+    const wcIds = await prisma.workshopCandidate.findMany({
+      where: { candidateId },
+      select: { id: true }
+    });
+    
+    await prisma.assessmentAssignment.updateMany({
+      where: {
+        workshopCandidateId: { in: wcIds.map(wc => wc.id) },
         status: 'PAUSED'
       },
-      { status: 'PENDING' }
-    );
+      data: { status: 'ASSIGNED' }
+    });
     
     res.json({ success: true, data: candidate });
   } catch (error) {
+    if (error.code === 'P2025') {
+      return res.status(404).json({ success: false, error: 'Candidate not found' });
+    }
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -280,14 +291,19 @@ router.put('/:id/activate', async (req, res) => {
 // POST generate access keys for existing candidates without one
 router.post('/generate-access-keys', async (req, res) => {
   try {
-    const candidatesWithoutKey = await Candidate.find({ 
-      $or: [{ accessKey: null }, { accessKey: '' }, { accessKey: { $exists: false } }]
+    const candidatesWithoutKey = await prisma.candidate.findMany({
+      where: {
+        OR: [{ accessKey: null }, { accessKey: '' }]
+      }
     });
     
     let updated = 0;
     for (const candidate of candidatesWithoutKey) {
       const accessKey = await getUniqueAccessKey();
-      await Candidate.findByIdAndUpdate(candidate._id, { accessKey });
+      await prisma.candidate.update({
+        where: { id: candidate.id },
+        data: { accessKey }
+      });
       updated++;
     }
     
@@ -304,18 +320,15 @@ router.post('/generate-access-keys', async (req, res) => {
 // DELETE candidate (archive)
 router.delete('/:id', async (req, res) => {
   try {
-    const candidate = await Candidate.findByIdAndUpdate(
-      req.params.id,
-      { status: 'inactive' },
-      { new: true }
-    );
-    
-    if (!candidate) {
-      return res.status(404).json({ success: false, error: 'Candidate not found' });
-    }
-    
+    const candidate = await prisma.candidate.update({
+      where: { id: req.params.id },
+      data: { status: 'inactive' }
+    });
     res.json({ success: true, data: candidate });
   } catch (error) {
+    if (error.code === 'P2025') {
+      return res.status(404).json({ success: false, error: 'Candidate not found' });
+    }
     res.status(500).json({ success: false, error: error.message });
   }
 });

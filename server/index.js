@@ -1,9 +1,8 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
-const connectDB = require('./config/database');
 
-// Import routes
+// Import routes (all using Prisma/PostgreSQL)
 const clientRoutes = require('./routes/clients');
 const candidateRoutes = require('./routes/candidates');
 const workshopRoutes = require('./routes/workshops');
@@ -11,9 +10,6 @@ const assessmentRoutes = require('./routes/assessments');
 const reportRoutes = require('./routes/reports');
 
 const app = express();
-
-// Connect to MongoDB
-connectDB();
 
 // Middleware
 const corsOptions = {

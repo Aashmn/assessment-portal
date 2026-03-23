@@ -1,38 +1,46 @@
 const express = require('express');
 const router = express.Router();
-const { Client, Candidate, Workshop, WorkshopCandidate } = require('../models');
+const prisma = require('../lib/prisma');
 
 // GET all clients
 router.get('/', async (req, res) => {
   try {
     const { status, search, page = 1, limit = 20 } = req.query;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
     
-    const query = {};
-    if (status) query.status = status;
+    const where = {};
+    if (status) where.status = status;
     if (search) {
-      query.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { primaryContactEmail: { $regex: search, $options: 'i' } }
+      where.OR = [
+        { name: { contains: search, mode: 'insensitive' } },
+        { primaryContactEmail: { contains: search, mode: 'insensitive' } }
       ];
     }
     
-    const clients = await Client.find(query)
-      .sort({ createdAt: -1 })
-      .skip((page - 1) * limit)
-      .limit(parseInt(limit));
+    const [clients, total] = await Promise.all([
+      prisma.client.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: parseInt(limit),
+        include: {
+          _count: {
+            select: {
+              candidates: { where: { status: 'active' } },
+              workshops: true
+            }
+          }
+        }
+      }),
+      prisma.client.count({ where })
+    ]);
     
-    // Get stats for each client
-    const clientsWithStats = await Promise.all(clients.map(async (client) => {
-      const candidateCount = await Candidate.countDocuments({ clientId: client._id, status: 'active' });
-      const workshopCount = await Workshop.countDocuments({ clientId: client._id });
-      return {
-        ...client.toObject(),
-        candidateCount,
-        workshopCount
-      };
+    const clientsWithStats = clients.map(client => ({
+      ...client,
+      candidateCount: client._count.candidates,
+      workshopCount: client._count.workshops,
+      _count: undefined
     }));
-    
-    const total = await Client.countDocuments(query);
     
     res.json({
       success: true,
@@ -41,10 +49,11 @@ router.get('/', async (req, res) => {
         page: parseInt(page),
         limit: parseInt(limit),
         total,
-        pages: Math.ceil(total / limit)
+        pages: Math.ceil(total / parseInt(limit))
       }
     });
   } catch (error) {
+    console.error('Error fetching clients:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -52,26 +61,38 @@ router.get('/', async (req, res) => {
 // GET single client by ID
 router.get('/:id', async (req, res) => {
   try {
-    const client = await Client.findById(req.params.id);
+    const client = await prisma.client.findUnique({
+      where: { id: req.params.id },
+      include: {
+        _count: {
+          select: {
+            candidates: { where: { status: 'active' } },
+            workshops: true
+          }
+        }
+      }
+    });
+    
     if (!client) {
       return res.status(404).json({ success: false, error: 'Client not found' });
     }
     
-    // Get stats
-    const candidateCount = await Candidate.countDocuments({ clientId: client._id, status: 'active' });
-    const workshopCount = await Workshop.countDocuments({ clientId: client._id });
-    const activeWorkshops = await Workshop.countDocuments({ clientId: client._id, status: 'ACTIVE' });
+    const activeWorkshops = await prisma.workshop.count({
+      where: { clientId: client.id, status: 'ACTIVE' }
+    });
     
     res.json({
       success: true,
       data: {
-        ...client.toObject(),
-        candidateCount,
-        workshopCount,
-        activeWorkshops
+        ...client,
+        candidateCount: client._count.candidates,
+        workshopCount: client._count.workshops,
+        activeWorkshops,
+        _count: undefined
       }
     });
   } catch (error) {
+    console.error('Error fetching client:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -79,10 +100,23 @@ router.get('/:id', async (req, res) => {
 // POST create new client
 router.post('/', async (req, res) => {
   try {
-    const client = new Client(req.body);
-    await client.save();
+    const client = await prisma.client.create({
+      data: {
+        name: req.body.name,
+        industry: req.body.industry,
+        companySize: req.body.companySize,
+        primaryContactName: req.body.primaryContactName,
+        primaryContactEmail: req.body.primaryContactEmail,
+        primaryContactPhone: req.body.primaryContactPhone,
+        timezone: req.body.timezone || 'Asia/Kolkata',
+        country: req.body.country || 'India',
+        status: req.body.status || 'active',
+        defaultReportDelayDays: req.body.defaultReportDelayDays || 0
+      }
+    });
     res.status(201).json({ success: true, data: client });
   } catch (error) {
+    console.error('Error creating client:', error);
     res.status(400).json({ success: false, error: error.message });
   }
 });
@@ -90,57 +124,49 @@ router.post('/', async (req, res) => {
 // PUT update client
 router.put('/:id', async (req, res) => {
   try {
-    const client = await Client.findByIdAndUpdate(
-      req.params.id,
-      req.body,
-      { new: true, runValidators: true }
-    );
-    if (!client) {
-      return res.status(404).json({ success: false, error: 'Client not found' });
-    }
+    const client = await prisma.client.update({
+      where: { id: req.params.id },
+      data: {
+        name: req.body.name,
+        industry: req.body.industry,
+        companySize: req.body.companySize,
+        primaryContactName: req.body.primaryContactName,
+        primaryContactEmail: req.body.primaryContactEmail,
+        primaryContactPhone: req.body.primaryContactPhone,
+        timezone: req.body.timezone,
+        country: req.body.country,
+        status: req.body.status,
+        defaultReportDelayDays: req.body.defaultReportDelayDays
+      }
+    });
     res.json({ success: true, data: client });
   } catch (error) {
+    if (error.code === 'P2025') {
+      return res.status(404).json({ success: false, error: 'Client not found' });
+    }
+    console.error('Error updating client:', error);
     res.status(400).json({ success: false, error: error.message });
   }
 });
 
-// DELETE client (permanent delete)
+// DELETE client (cascade delete handled by Prisma schema)
 router.delete('/:id', async (req, res) => {
   try {
     const clientId = req.params.id;
     
-    // Find the client first
-    const client = await Client.findById(clientId);
+    // Check if client exists
+    const client = await prisma.client.findUnique({
+      where: { id: clientId }
+    });
+    
     if (!client) {
       return res.status(404).json({ success: false, error: 'Client not found' });
     }
 
-    // Delete all related data
-    // 1. Get all workshops for this client
-    const Workshop = require('../models/Workshop');
-    const WorkshopCandidate = require('../models/WorkshopCandidate');
-    const AssessmentAssignment = require('../models/AssessmentAssignment');
-    const Candidate = require('../models/Candidate');
-
-    const workshops = await Workshop.find({ clientId });
-    
-    // 2. Delete workshop candidates and their assignments
-    for (const workshop of workshops) {
-      const workshopCandidates = await WorkshopCandidate.find({ workshopId: workshop._id });
-      for (const wc of workshopCandidates) {
-        await AssessmentAssignment.deleteMany({ workshopCandidateId: wc._id });
-      }
-      await WorkshopCandidate.deleteMany({ workshopId: workshop._id });
-    }
-
-    // 3. Delete all workshops
-    await Workshop.deleteMany({ clientId });
-
-    // 4. Delete all candidates belonging to this client
-    await Candidate.deleteMany({ clientId });
-
-    // 5. Finally delete the client
-    await Client.findByIdAndDelete(clientId);
+    // Delete client (cascades to candidates and workshops due to onDelete: Cascade)
+    await prisma.client.delete({
+      where: { id: clientId }
+    });
 
     res.json({ success: true, message: 'Client and all related data deleted successfully' });
   } catch (error) {
@@ -153,23 +179,27 @@ router.delete('/:id', async (req, res) => {
 router.get('/:id/candidates', async (req, res) => {
   try {
     const { status, search, page = 1, limit = 50 } = req.query;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
     
-    const query = { clientId: req.params.id };
-    if (status) query.status = status;
+    const where = { clientId: req.params.id };
+    if (status) where.status = status;
     if (search) {
-      query.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } },
-        { department: { $regex: search, $options: 'i' } }
+      where.OR = [
+        { name: { contains: search, mode: 'insensitive' } },
+        { email: { contains: search, mode: 'insensitive' } },
+        { department: { contains: search, mode: 'insensitive' } }
       ];
     }
     
-    const candidates = await Candidate.find(query)
-      .sort({ name: 1 })
-      .skip((page - 1) * limit)
-      .limit(parseInt(limit));
-    
-    const total = await Candidate.countDocuments(query);
+    const [candidates, total] = await Promise.all([
+      prisma.candidate.findMany({
+        where,
+        orderBy: { name: 'asc' },
+        skip,
+        take: parseInt(limit)
+      }),
+      prisma.candidate.count({ where })
+    ]);
     
     res.json({
       success: true,
@@ -178,10 +208,11 @@ router.get('/:id/candidates', async (req, res) => {
         page: parseInt(page),
         limit: parseInt(limit),
         total,
-        pages: Math.ceil(total / limit)
+        pages: Math.ceil(total / parseInt(limit))
       }
     });
   } catch (error) {
+    console.error('Error fetching candidates:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -190,31 +221,48 @@ router.get('/:id/candidates', async (req, res) => {
 router.get('/:id/workshops', async (req, res) => {
   try {
     const { status, page = 1, limit = 20 } = req.query;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
     
-    const query = { clientId: req.params.id };
-    if (status) query.status = status;
+    const where = { clientId: req.params.id };
+    if (status) where.status = status;
     
-    const workshops = await Workshop.find(query)
-      .populate('assessmentVersions')
-      .sort({ createdAt: -1 })
-      .skip((page - 1) * limit)
-      .limit(parseInt(limit));
+    const [workshops, total] = await Promise.all([
+      prisma.workshop.findMany({
+        where,
+        include: {
+          workshopAssessments: {
+            include: {
+              assessmentVersion: true
+            }
+          },
+          _count: {
+            select: {
+              workshopCandidates: true
+            }
+          }
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: parseInt(limit)
+      }),
+      prisma.workshop.count({ where })
+    ]);
     
-    // Get participant counts
+    // Get completed counts
     const workshopsWithStats = await Promise.all(workshops.map(async (workshop) => {
-      const participantCount = await WorkshopCandidate.countDocuments({ workshopId: workshop._id });
-      const completedCount = await WorkshopCandidate.countDocuments({ 
-        workshopId: workshop._id, 
-        status: 'COMPLETED' 
+      const completedCount = await prisma.workshopCandidate.count({
+        where: { workshopId: workshop.id, status: 'COMPLETED' }
       });
+      
       return {
-        ...workshop.toObject(),
-        participantCount,
-        completedCount
+        ...workshop,
+        participantCount: workshop._count.workshopCandidates,
+        completedCount,
+        assessmentVersions: workshop.workshopAssessments.map(wa => wa.assessmentVersion),
+        workshopAssessments: undefined,
+        _count: undefined
       };
     }));
-    
-    const total = await Workshop.countDocuments(query);
     
     res.json({
       success: true,
@@ -223,10 +271,11 @@ router.get('/:id/workshops', async (req, res) => {
         page: parseInt(page),
         limit: parseInt(limit),
         total,
-        pages: Math.ceil(total / limit)
+        pages: Math.ceil(total / parseInt(limit))
       }
     });
   } catch (error) {
+    console.error('Error fetching workshops:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });

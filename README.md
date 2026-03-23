@@ -1,95 +1,78 @@
 # SEAL Assessment Platform
 
-Modern, animated admin portal for the School of Entrepreneurship And Leadership (SEAL) assessment management system.
-
-## Features
-
-- **4 Assessment Categories**: Leadership, AOIO, Gallup CliftonStrengths, and HR Test with unique gradient themes
-- **Smooth Animations**: Powered by Framer Motion with spring physics and micro-interactions
-- **Modern UI**: Glass morphism effects, gradient overlays, and elevated shadows
-- **Interactive Cards**: 3D hover effects with rotating icons and floating animations
-- **Test Management**: Quick access banner to create and manage assessments
-- **Quick Actions Panel**: Staggered entrance animations with icon-enhanced buttons
-- **Recent Activity Feed**: Color-coded activity dots with smooth hover transitions
-- **Responsive Design**: Mobile-optimized with animated sidebar and adaptive layouts
-- **Premium Design System**: Clean white/black/red color scheme with modern gradients
-
-## Design Elements
-
-### Color Scheme
-- **Primary**: Red gradient (#dc2626 to #b91c1c) for primary actions
-- **Accent Gradients**: Unique gradients for each assessment type
-- **Background**: Subtle gradient from white to light gray (#fafafa to #f5f5f5)
-- **Text**: Black (#000000) for headings, gray (#737373) for secondary text
-
-### Modern Effects
-- Glass morphism with backdrop blur on header and banner
-- Animated gradient borders on card hover
-- Box shadows with layered depth
-- Smooth spring-based transitions
-- Icon rotation and scale animations
-- Staggered entrance animations
-- Activity indicators with colored dots
-- Animated search bar expansion
-
-### Micro-interactions
-- Button scale on press
-- Icon rotation on card hover (360°)
-- Card lift effect on hover (-8px)
-- Smooth focus states with glowing outlines
-- Animated modal with spring physics
-- Gradient overlay opacity transitions
-
-## Tech Stack
-
-- **React 18** - Modern JSX (no TypeScript)
-- **Framer Motion** - Smooth animations and transitions
-- **Lucide React** - Beautiful, consistent icon system
-- **React Router** - Client-side navigation
-- **Radix UI** - Accessible component primitives
-- **Vite** - Lightning-fast build tooling
-
-## Getting Started
-
-```bash
-npm install
-npm run dev
-```
-
-The app will automatically open at the assessments page with all animations enabled.
+Modern assessment management portal for the School of Entrepreneurship And Leadership (SEAL).
 
 ## Project Structure
 
 ```
-src/
-├── AdminHome.jsx    # Main assessment dashboard with animations
-├── App.jsx          # Router configuration
-├── index.css        # Modern CSS with glass morphism effects
-└── main.jsx         # React entry point
+Assessment Portal/
+├── client/              # Frontend (React + Vite)
+│   ├── src/
+│   ├── public/
+│   ├── package.json
+│   └── vite.config.js
+├── server/              # Backend (Express + Prisma)
+│   ├── routes/
+│   ├── lib/
+│   ├── prisma/
+│   ├── package.json
+│   └── index.js
+├── docs/                # Documentation
+│   ├── DESIGN.md
+│   ├── PHASE1_SPEC.md
+│   └── (reference files)
+├── netlify.toml
+└── README.md
 ```
 
-## Animation Features
+## Tech Stack
 
-- Staggered card entrance (0.1s delay per card)
-- Sidebar navigation slide-in with spring physics
-- Search bar expansion on focus
-- Modal slide-up with backdrop blur
-- Activity feed items fade and slide in
-- Icon rotation and scale on hover
-- Button press animations
-- Smooth page transitions
+### Frontend
+- **React 18** + **Vite**
+- **Framer Motion** - Animations
+- **Lucide React** - Icons
+- **React Router** - Navigation
+- **Radix UI** - Accessible components
 
-## Accessibility
+### Backend
+- **Express.js** - API server
+- **Prisma** - ORM
+- **PostgreSQL** - Database (hosted on RM-HRMS server)
 
-- High contrast text on all backgrounds
-- Keyboard navigation support
-- ARIA labels on interactive elements
-- Focus visible states with red outline
-- Screen reader friendly
+## Getting Started
 
-## Responsive Breakpoints
+### Frontend
+```bash
+cd client
+npm install
+npm run dev
+```
 
-- **Desktop**: Full sidebar, 2-column grid
-- **Tablet** (< 1024px): Single column grid
-- **Mobile** (< 768px): Animated hamburger menu
-- **Small Mobile** (< 480px): Optimized compact layout
+### Backend
+```bash
+cd server
+npm install
+npx prisma generate
+node index.js
+```
+
+## Environment Variables
+
+### Server (`server/.env`)
+```env
+DATABASE_URL=postgresql://user:password@host:5432/seal_assessment
+PORT=5000
+NODE_ENV=development
+JWT_SECRET=your-secret-key
+```
+
+### Client (`client/.env`)
+```env
+VITE_API_URL=http://localhost:5000/api
+```
+
+## Deployment
+
+- **Frontend**: Netlify (configured via `netlify.toml`)
+- **Backend**: Self-hosted or any Node.js hosting
+- **Database**: PostgreSQL on RM-HRMS server (93.127.199.216)

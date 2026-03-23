@@ -1,0 +1,419 @@
+// Prisma schema for SEAL Assessment Portal
+// Migrated from MongoDB to PostgreSQL
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============== ENUMS ==============
+
+enum Industry {
+  Technology
+  Financial_Services @map("Financial Services")
+  Healthcare
+  Manufacturing
+  Retail
+  Consulting
+  Education
+  Government
+  Real_Estate        @map("Real Estate")
+  Other
+}
+
+enum CompanySize {
+  SIZE_1_50      @map("1-50")
+  SIZE_51_200    @map("51-200")
+  SIZE_201_500   @map("201-500")
+  SIZE_501_1000  @map("501-1000")
+  SIZE_1000_PLUS @map("1000+")
+}
+
+enum ClientStatus {
+  active
+  inactive
+  archived
+}
+
+enum WorkshopStatus {
+  ACTIVE
+  INACTIVE
+  COMPLETED
+}
+
+enum ReportReleaseRule {
+  IMMEDIATE
+  AFTER_X_DAYS
+  MANUAL
+}
+
+enum AssessmentType {
+  INTERNAL
+  EXTERNAL
+}
+
+enum AssessmentStatus {
+  DRAFT
+  COMPLETED
+  ACTIVE
+  INACTIVE
+}
+
+enum VersionStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum Pillar {
+  ALIGNMENT
+  OPENNESS
+  INITIATIVE
+  OWNERSHIP
+  STRATEGIC_THINKING
+  DECISION_MAKING
+  TEAM_MANAGEMENT
+  COMMUNICATION
+}
+
+enum BandName {
+  HOSTILE
+  PASSIVE
+  PARTICIPATIVE
+  COLLABORATIVE
+  GENERATE_EV
+  FOUNDATIONAL
+  EMERGING
+  DEVELOPING
+  STRONG
+  EXCEPTIONAL
+}
+
+enum AssignmentStatus {
+  ASSIGNED
+  STARTED
+  SUBMITTED
+  EXPIRED
+}
+
+enum WorkshopCandidateStatus {
+  NOT_INVITED
+  INVITED
+  IN_PROGRESS
+  COMPLETED
+  PAUSED
+}
+
+enum CandidateStatus {
+  active
+  inactive
+}
+
+// ============== MODELS ==============
+
+model Client {
+  id                    String       @id @default(uuid())
+  name                  String       @db.VarChar(200)
+  industry              Industry     @default(Other)
+  companySize           CompanySize  @default(SIZE_1_50)
+  primaryContactName    String?      @db.VarChar(100)
+  primaryContactEmail   String?      @db.VarChar(255)
+  primaryContactPhone   String?      @db.VarChar(50)
+  timezone              String       @default("Asia/Kolkata")
+  country               String       @default("India")
+  status                ClientStatus @default(active)
+  defaultReportDelayDays Int         @default(0)
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
+
+  candidates Candidate[]
+  workshops  Workshop[]
+
+  @@index([status])
+}
+
+model Candidate {
+  id          String          @id @default(uuid())
+  clientId    String
+  name        String          @db.VarChar(200)
+  email       String?         @db.VarChar(255)
+  employeeId  String?         @db.VarChar(100)
+  designation String?         @db.VarChar(100)
+  department  String?         @db.VarChar(100)
+  phone       String?         @db.VarChar(50)
+  managerName String?         @db.VarChar(200)
+  location    String?         @db.VarChar(200)
+  grade       String?         @db.VarChar(50)
+  status      CandidateStatus @default(active)
+  accessKey   String?         @unique
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  client             Client              @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  workshopCandidates WorkshopCandidate[]
+
+  @@unique([clientId, email])
+  @@index([clientId, status])
+}
+
+model Workshop {
+  id                 String            @id @default(uuid())
+  clientId           String
+  name               String            @db.VarChar(200)
+  description        String?           @db.VarChar(1000)
+  startDatetime      DateTime
+  endDatetime        DateTime
+  reportReleaseRule  ReportReleaseRule @default(IMMEDIATE)
+  reportDelayDays    Int?
+  status             WorkshopStatus    @default(ACTIVE)
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  client              Client                    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  workshopCandidates  WorkshopCandidate[]
+  workshopAssessments WorkshopAssessmentVersion[]
+
+  @@index([clientId, status])
+  @@index([startDatetime, endDatetime])
+}
+
+model WorkshopAssessmentVersion {
+  id                  String @id @default(uuid())
+  workshopId          String
+  assessmentVersionId String
+
+  workshop          Workshop          @relation(fields: [workshopId], references: [id], onDelete: Cascade)
+  assessmentVersion AssessmentVersion @relation(fields: [assessmentVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([workshopId, assessmentVersionId])
+}
+
+model WorkshopCandidate {
+  id          String                  @id @default(uuid())
+  workshopId  String
+  candidateId String
+  invitedAt   DateTime?
+  status      WorkshopCandidateStatus @default(NOT_INVITED)
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+
+  workshop    Workshop               @relation(fields: [workshopId], references: [id], onDelete: Cascade)
+  candidate   Candidate              @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  assignments AssessmentAssignment[]
+
+  @@unique([workshopId, candidateId])
+  @@index([workshopId, status])
+  @@index([candidateId])
+}
+
+model Assessment {
+  id          String           @id @default(uuid())
+  name        String           @db.VarChar(200)
+  code        String           @unique @db.VarChar(20)
+  description String?          @db.VarChar(1000)
+  type        AssessmentType   @default(INTERNAL)
+  pillars     Pillar[]
+  status      AssessmentStatus @default(DRAFT)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  versions AssessmentVersion[]
+}
+
+model AssessmentVersion {
+  id                   String        @id @default(uuid())
+  assessmentId         String
+  versionNumber        String        @db.VarChar(20)
+  instructions         String?       @db.VarChar(5000)
+  timeLimitMinutes     Int
+  allowCopyPaste       Boolean       @default(false)
+  allowPrint           Boolean       @default(false)
+  allowRightClick      Boolean       @default(false)
+  allowTabSwitch       Boolean       @default(false)
+  tabSwitchWarningLimit Int          @default(3)
+  questionsPerPage     Int           @default(1)
+  allowSkip            Boolean       @default(true)
+  allowReview          Boolean       @default(true)
+  randomizeQuestions   Boolean       @default(false)
+  randomizeOptions     Boolean       @default(false)
+  status               VersionStatus @default(DRAFT)
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  assessment          Assessment                  @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  questions           Question[]
+  answerScales        AnswerScale[]
+  pillarScoreRules    PillarScoreRule[]
+  bandDefinitions     BandDefinition[]
+  assignments         AssessmentAssignment[]
+  workshopAssessments WorkshopAssessmentVersion[]
+
+  @@unique([assessmentId, versionNumber])
+  @@index([assessmentId, status])
+}
+
+model Question {
+  id                  String   @id @default(uuid())
+  assessmentVersionId String
+  questionNumber      Int
+  questionText        String   @db.VarChar(2000)
+  pillar              Pillar
+  isReverseScored     Boolean  @default(false)
+  displayOrder        Int
+  category            String?  @db.VarChar(50)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  assessmentVersion AssessmentVersion    @relation(fields: [assessmentVersionId], references: [id], onDelete: Cascade)
+  responses         AssessmentResponse[]
+
+  @@unique([assessmentVersionId, questionNumber])
+  @@index([assessmentVersionId, displayOrder])
+}
+
+model AnswerScale {
+  id                  String   @id @default(uuid())
+  assessmentVersionId String
+  label               String   @db.VarChar(100)
+  value               Int
+  displayOrder        Int
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  assessmentVersion AssessmentVersion @relation(fields: [assessmentVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([assessmentVersionId, value])
+  @@index([assessmentVersionId, displayOrder])
+}
+
+model PillarScoreRule {
+  id                  String   @id @default(uuid())
+  assessmentVersionId String
+  pillar              Pillar
+  maxScore            Int
+  weightage           Float    @default(1.0)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  assessmentVersion AssessmentVersion @relation(fields: [assessmentVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([assessmentVersionId, pillar])
+}
+
+model BandDefinition {
+  id                  String   @id @default(uuid())
+  assessmentVersionId String
+  pillar              Pillar
+  bandName            BandName
+  minScore            Int
+  maxScore            Int
+  interpretationText  String?  @db.VarChar(2000)
+  recommendationText  String?  @db.VarChar(2000)
+  recommendedActions  String[]
+  color               String   @default("#6b7280")
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  assessmentVersion AssessmentVersion @relation(fields: [assessmentVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([assessmentVersionId, pillar, bandName])
+  @@index([assessmentVersionId, pillar, minScore, maxScore])
+}
+
+model AssessmentAssignment {
+  id                  String           @id @default(uuid())
+  workshopCandidateId String
+  assessmentVersionId String
+  accessCode          String           @unique @db.VarChar(20)
+  accessLink          String?
+  accessStart         DateTime
+  accessEnd           DateTime
+  status              AssignmentStatus @default(ASSIGNED)
+  startedAt           DateTime?
+  submittedAt         DateTime?
+  timeSpentSeconds    Int              @default(0)
+  tabSwitchCount      Int              @default(0)
+  browserInfo         String?
+  ipAddress           String?
+  userAgent           String?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  workshopCandidate WorkshopCandidate    @relation(fields: [workshopCandidateId], references: [id], onDelete: Cascade)
+  assessmentVersion AssessmentVersion    @relation(fields: [assessmentVersionId], references: [id], onDelete: Cascade)
+  responses         AssessmentResponse[]
+  results           AssessmentResult[]
+  report            Report?
+
+  @@unique([workshopCandidateId, assessmentVersionId])
+  @@index([status])
+}
+
+model AssessmentResponse {
+  id           String   @id @default(uuid())
+  assignmentId String
+  questionId   String
+  answerValue  Int
+  answeredAt   DateTime @default(now())
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  assignment AssessmentAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  question   Question             @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([assignmentId, questionId])
+  @@index([assignmentId])
+}
+
+model AssessmentResult {
+  id                String   @id @default(uuid())
+  assignmentId      String
+  pillar            Pillar
+  rawScore          Int
+  maxPossibleScore  Int
+  percentageScore   Int?
+  bandName          BandName
+  interpretationText String?
+  recommendedActions String[]
+  calculatedAt      DateTime @default(now())
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  assignment AssessmentAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+
+  @@unique([assignmentId, pillar])
+  @@index([assignmentId])
+}
+
+model Report {
+  id               String   @id @default(uuid())
+  assignmentId     String   @unique
+  executiveSummary String?  @db.Text
+  strengths        String[]
+  watchOuts        String[]
+  recommendations  String[]
+  pillarDetails    Json?
+  generatedAt      DateTime @default(now())
+  releasedAt       DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  assignment AssessmentAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+}
+
+model ActivityLog {
+  id          String   @id @default(uuid())
+  entityType  String   @db.VarChar(50)
+  entityId    String
+  action      String   @db.VarChar(50)
+  performedBy String?  @db.VarChar(100)
+  details     Json?
+  ipAddress   String?  @db.VarChar(50)
+  createdAt   DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}

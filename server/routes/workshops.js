@@ -1,15 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const crypto = require('crypto');
-const { 
-  Workshop, 
-  WorkshopCandidate, 
-  Candidate,
-  AssessmentAssignment,
-  AssessmentVersion,
-  AssessmentResult,
-  Report
-} = require('../models');
+const prisma = require('../lib/prisma');
 
 // Generate unique access code
 const generateAccessCode = () => crypto.randomBytes(4).toString('hex').toUpperCase();
@@ -18,28 +10,42 @@ const generateAccessCode = () => crypto.randomBytes(4).toString('hex').toUpperCa
 router.get('/', async (req, res) => {
   try {
     const { clientId, status, page = 1, limit = 20 } = req.query;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
     
-    const query = {};
-    if (clientId) query.clientId = clientId;
-    if (status) query.status = status;
+    const where = {};
+    if (clientId) where.clientId = clientId;
+    if (status) where.status = status;
     
-    const workshops = await Workshop.find(query)
-      .populate('clientId', 'name')
-      .populate('assessmentVersions')
-      .sort({ createdAt: -1 })
-      .skip((page - 1) * limit)
-      .limit(parseInt(limit));
+    const [workshops, total] = await Promise.all([
+      prisma.workshop.findMany({
+        where,
+        include: {
+          client: { select: { id: true, name: true } },
+          workshopAssessments: {
+            include: { assessmentVersion: { include: { assessment: true } } }
+          }
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: parseInt(limit)
+      }),
+      prisma.workshop.count({ where })
+    ]);
     
-    const total = await Workshop.countDocuments(query);
+    const workshopsWithVersions = workshops.map(w => ({
+      ...w,
+      assessmentVersions: w.workshopAssessments.map(wa => wa.assessmentVersion),
+      workshopAssessments: undefined
+    }));
     
     res.json({
       success: true,
-      data: workshops,
+      data: workshopsWithVersions,
       pagination: {
         page: parseInt(page),
         limit: parseInt(limit),
         total,
-        pages: Math.ceil(total / limit)
+        pages: Math.ceil(total / parseInt(limit))
       }
     });
   } catch (error) {
@@ -52,43 +58,15 @@ router.patch('/:id/fix-candidate-statuses', async (req, res) => {
   try {
     const workshopId = req.params.id;
     
-    // Find candidates with INVITED status but no invitedAt date
-    const result = await WorkshopCandidate.updateMany(
-      { workshopId, status: 'INVITED', invitedAt: null },
-      { status: 'NOT_INVITED' }
-    );
+    const result = await prisma.workshopCandidate.updateMany({
+      where: { workshopId, status: 'INVITED', invitedAt: null },
+      data: { status: 'NOT_INVITED' }
+    });
     
     res.json({ 
       success: true, 
-      message: `Fixed ${result.modifiedCount} candidate statuses`,
-      modifiedCount: result.modifiedCount 
-    });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-// PATCH migrate old workshop statuses (DRAFT->ACTIVE, CLOSED->COMPLETED)
-router.patch('/migrate-status', async (req, res) => {
-  try {
-    const result = await Workshop.updateMany(
-      { status: { $in: ['DRAFT', 'CLOSED'] } },
-      [{ $set: { 
-        status: { 
-          $switch: {
-            branches: [
-              { case: { $eq: ['$status', 'DRAFT'] }, then: 'ACTIVE' },
-              { case: { $eq: ['$status', 'CLOSED'] }, then: 'COMPLETED' }
-            ],
-            default: '$status'
-          }
-        }
-      }}]
-    );
-    res.json({ 
-      success: true, 
-      message: `Migrated ${result.modifiedCount} workshops`,
-      modifiedCount: result.modifiedCount 
+      message: `Fixed ${result.count} candidate statuses`,
+      modifiedCount: result.count 
     });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -98,31 +76,46 @@ router.patch('/migrate-status', async (req, res) => {
 // GET single workshop with stats
 router.get('/:id', async (req, res) => {
   try {
-    const workshop = await Workshop.findById(req.params.id)
-      .populate('clientId', 'name')
-      .populate({
-        path: 'assessmentVersions',
-        populate: { path: 'assessmentId', select: 'name code type' }
-      });
+    const workshop = await prisma.workshop.findUnique({
+      where: { id: req.params.id },
+      include: {
+        client: { select: { id: true, name: true } },
+        workshopAssessments: {
+          include: { 
+            assessmentVersion: { 
+              include: { assessment: { select: { id: true, name: true, code: true, type: true } } } 
+            } 
+          }
+        },
+        _count: { select: { workshopCandidates: true } }
+      }
+    });
     
     if (!workshop) {
       return res.status(404).json({ success: false, error: 'Workshop not found' });
     }
     
     // Get stats
-    const stats = {
-      totalInvited: await WorkshopCandidate.countDocuments({ workshopId: workshop._id }),
-      notInvited: await WorkshopCandidate.countDocuments({ workshopId: workshop._id, status: 'NOT_INVITED' }),
-      invited: await WorkshopCandidate.countDocuments({ workshopId: workshop._id, status: 'INVITED' }),
-      inProgress: await WorkshopCandidate.countDocuments({ workshopId: workshop._id, status: 'IN_PROGRESS' }),
-      completed: await WorkshopCandidate.countDocuments({ workshopId: workshop._id, status: 'COMPLETED' })
-    };
+    const [notInvited, invited, inProgress, completed] = await Promise.all([
+      prisma.workshopCandidate.count({ where: { workshopId: workshop.id, status: 'NOT_INVITED' } }),
+      prisma.workshopCandidate.count({ where: { workshopId: workshop.id, status: 'INVITED' } }),
+      prisma.workshopCandidate.count({ where: { workshopId: workshop.id, status: 'IN_PROGRESS' } }),
+      prisma.workshopCandidate.count({ where: { workshopId: workshop.id, status: 'COMPLETED' } })
+    ]);
     
     res.json({
       success: true,
       data: {
-        ...workshop.toObject(),
-        stats
+        ...workshop,
+        assessmentVersions: workshop.workshopAssessments.map(wa => wa.assessmentVersion),
+        workshopAssessments: undefined,
+        stats: {
+          totalInvited: workshop._count.workshopCandidates,
+          notInvited,
+          invited,
+          inProgress,
+          completed
+        }
       }
     });
   } catch (error) {
@@ -134,70 +127,66 @@ router.get('/:id', async (req, res) => {
 router.post('/', async (req, res) => {
   try {
     const { 
-      name, 
-      description, 
-      clientId, 
-      startDatetime, 
-      endDatetime, 
-      assessmentTypes,  // Array of assessment IDs from frontend
-      reportReleaseRule, 
-      reportDelayDays, 
-      status 
+      name, description, clientId, startDatetime, endDatetime, 
+      assessmentTypes, reportReleaseRule, reportDelayDays, status 
     } = req.body;
 
     // Convert assessment IDs to their active/latest version IDs
     let assessmentVersionIds = [];
     if (assessmentTypes && assessmentTypes.length > 0) {
       for (const assessmentId of assessmentTypes) {
-        // Find active version, or fall back to latest version
-        const activeVersion = await AssessmentVersion.findOne({ 
-          assessmentId, 
-          status: 'ACTIVE' 
-        }).sort({ createdAt: -1 });
+        const activeVersion = await prisma.assessmentVersion.findFirst({
+          where: { assessmentId, status: 'ACTIVE' },
+          orderBy: { createdAt: 'desc' }
+        });
         
         if (activeVersion) {
-          assessmentVersionIds.push(activeVersion._id);
+          assessmentVersionIds.push(activeVersion.id);
         } else {
-          // Fall back to latest version
-          const latestVersion = await AssessmentVersion.findOne({ assessmentId })
-            .sort({ createdAt: -1 });
-          if (latestVersion) {
-            assessmentVersionIds.push(latestVersion._id);
-          }
+          const latestVersion = await prisma.assessmentVersion.findFirst({
+            where: { assessmentId },
+            orderBy: { createdAt: 'desc' }
+          });
+          if (latestVersion) assessmentVersionIds.push(latestVersion.id);
         }
       }
     }
 
-    // Map frontend values to model enum values
     const mapReportReleaseRule = (rule) => {
       const r = (rule || 'immediate').toLowerCase();
       switch (r) {
         case 'delayed': return 'AFTER_X_DAYS';
         case 'manual': return 'MANUAL';
-        case 'immediate':
         default: return 'IMMEDIATE';
       }
     };
 
-    const workshopData = {
-      name,
-      description,
-      clientId,
-      startDatetime,
-      endDatetime,
-      assessmentVersions: assessmentVersionIds,
-      reportReleaseRule: mapReportReleaseRule(reportReleaseRule),
-      reportDelayDays: reportDelayDays || null,
-      status: (status || 'active').toUpperCase()
-    };
-
-    const workshop = new Workshop(workshopData);
-    await workshop.save();
+    const workshop = await prisma.workshop.create({
+      data: {
+        name,
+        description,
+        clientId,
+        startDatetime: startDatetime ? new Date(startDatetime) : null,
+        endDatetime: endDatetime ? new Date(endDatetime) : null,
+        reportReleaseRule: mapReportReleaseRule(reportReleaseRule),
+        reportDelayDays: reportDelayDays || null,
+        status: (status || 'active').toUpperCase(),
+        workshopAssessments: {
+          create: assessmentVersionIds.map(vId => ({ assessmentVersionId: vId }))
+        }
+      },
+      include: {
+        workshopAssessments: { include: { assessmentVersion: true } }
+      }
+    });
     
-    // Populate and return
-    await workshop.populate('assessmentVersions');
-    
-    res.status(201).json({ success: true, data: workshop });
+    res.status(201).json({ 
+      success: true, 
+      data: {
+        ...workshop,
+        assessmentVersions: workshop.workshopAssessments.map(wa => wa.assessmentVersion)
+      }
+    });
   } catch (error) {
     console.error('Workshop creation error:', error);
     res.status(400).json({ success: false, error: error.message });
@@ -207,60 +196,74 @@ router.post('/', async (req, res) => {
 // PUT update workshop
 router.put('/:id', async (req, res) => {
   try {
-    const workshop = await Workshop.findById(req.params.id);
+    const workshop = await prisma.workshop.findUnique({ where: { id: req.params.id } });
     
     if (!workshop) {
       return res.status(404).json({ success: false, error: 'Workshop not found' });
     }
     
-    // Prevent updating closed workshops
     if (workshop.status === 'CLOSED' && req.body.status !== 'CLOSED') {
       return res.status(400).json({ success: false, error: 'Cannot modify a closed workshop' });
     }
 
-    const { assessmentTypes, reportReleaseRule, ...otherData } = req.body;
+    const { assessmentTypes, reportReleaseRule, startDatetime, endDatetime, ...otherData } = req.body;
 
-    // Convert assessment IDs to version IDs if provided
-    if (assessmentTypes && Array.isArray(assessmentTypes)) {
-      const assessmentVersionIds = [];
-      for (const assessmentId of assessmentTypes) {
-        const activeVersion = await AssessmentVersion.findOne({ 
-          assessmentId, 
-          status: 'ACTIVE' 
-        }).sort({ createdAt: -1 });
-        
-        if (activeVersion) {
-          assessmentVersionIds.push(activeVersion._id);
-        } else {
-          const latestVersion = await AssessmentVersion.findOne({ assessmentId })
-            .sort({ createdAt: -1 });
-          if (latestVersion) {
-            assessmentVersionIds.push(latestVersion._id);
-          }
-        }
-      }
-      workshop.assessmentVersions = assessmentVersionIds;
-    }
-
-    // Map frontend values to model enum values for reportReleaseRule
+    // Build update data
+    const updateData = { ...otherData };
+    if (startDatetime) updateData.startDatetime = new Date(startDatetime);
+    if (endDatetime) updateData.endDatetime = new Date(endDatetime);
+    
     if (reportReleaseRule) {
       const r = reportReleaseRule.toLowerCase();
       switch (r) {
-        case 'delayed': workshop.reportReleaseRule = 'AFTER_X_DAYS'; break;
-        case 'manual': workshop.reportReleaseRule = 'MANUAL'; break;
-        case 'immediate': workshop.reportReleaseRule = 'IMMEDIATE'; break;
-        default: workshop.reportReleaseRule = reportReleaseRule.toUpperCase();
+        case 'delayed': updateData.reportReleaseRule = 'AFTER_X_DAYS'; break;
+        case 'manual': updateData.reportReleaseRule = 'MANUAL'; break;
+        case 'immediate': updateData.reportReleaseRule = 'IMMEDIATE'; break;
+        default: updateData.reportReleaseRule = reportReleaseRule.toUpperCase();
       }
     }
 
-    // Apply other updates
-    Object.assign(workshop, otherData);
-    await workshop.save();
+    // Update workshop assessments if provided
+    if (assessmentTypes && Array.isArray(assessmentTypes)) {
+      const assessmentVersionIds = [];
+      for (const assessmentId of assessmentTypes) {
+        const activeVersion = await prisma.assessmentVersion.findFirst({
+          where: { assessmentId, status: 'ACTIVE' },
+          orderBy: { createdAt: 'desc' }
+        });
+        if (activeVersion) {
+          assessmentVersionIds.push(activeVersion.id);
+        } else {
+          const latestVersion = await prisma.assessmentVersion.findFirst({
+            where: { assessmentId },
+            orderBy: { createdAt: 'desc' }
+          });
+          if (latestVersion) assessmentVersionIds.push(latestVersion.id);
+        }
+      }
+      
+      // Delete existing and recreate
+      await prisma.workshopAssessmentVersion.deleteMany({ where: { workshopId: req.params.id } });
+      await prisma.workshopAssessmentVersion.createMany({
+        data: assessmentVersionIds.map(vId => ({ workshopId: req.params.id, assessmentVersionId: vId }))
+      });
+    }
+
+    const updated = await prisma.workshop.update({
+      where: { id: req.params.id },
+      data: updateData,
+      include: {
+        workshopAssessments: { include: { assessmentVersion: true } }
+      }
+    });
     
-    // Populate and return
-    await workshop.populate('assessmentVersions');
-    
-    res.json({ success: true, data: workshop });
+    res.json({ 
+      success: true, 
+      data: {
+        ...updated,
+        assessmentVersions: updated.workshopAssessments.map(wa => wa.assessmentVersion)
+      }
+    });
   } catch (error) {
     console.error('Workshop update error:', error);
     res.status(400).json({ success: false, error: error.message });
@@ -270,21 +273,14 @@ router.put('/:id', async (req, res) => {
 // DELETE workshop
 router.delete('/:id', async (req, res) => {
   try {
-    const workshop = await Workshop.findById(req.params.id);
+    const workshop = await prisma.workshop.findUnique({ where: { id: req.params.id } });
     
     if (!workshop) {
       return res.status(404).json({ success: false, error: 'Workshop not found' });
     }
     
-    // Delete related workshop candidates and their assignments
-    const workshopCandidates = await WorkshopCandidate.find({ workshopId: req.params.id });
-    for (const wc of workshopCandidates) {
-      await AssessmentAssignment.deleteMany({ workshopCandidateId: wc._id });
-    }
-    await WorkshopCandidate.deleteMany({ workshopId: req.params.id });
-    
-    // Delete the workshop
-    await Workshop.findByIdAndDelete(req.params.id);
+    // Cascade delete handled by Prisma schema
+    await prisma.workshop.delete({ where: { id: req.params.id } });
     
     res.json({ success: true, message: 'Workshop deleted successfully' });
   } catch (error) {
@@ -296,47 +292,43 @@ router.delete('/:id', async (req, res) => {
 router.get('/:id/candidates', async (req, res) => {
   try {
     const { status, page = 1, limit = 50 } = req.query;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
     
-    const query = { workshopId: req.params.id };
-    if (status) query.status = status;
+    const where = { workshopId: req.params.id };
+    if (status) where.status = status;
     
-    const workshopCandidates = await WorkshopCandidate.find(query)
-      .populate('candidateId')
-      .skip((page - 1) * limit)
-      .limit(parseInt(limit));
+    const [workshopCandidates, total] = await Promise.all([
+      prisma.workshopCandidate.findMany({
+        where,
+        include: {
+          candidate: true,
+          assessmentAssignments: {
+            include: {
+              assessmentVersion: { include: { assessment: true } }
+            }
+          }
+        },
+        skip,
+        take: parseInt(limit)
+      }),
+      prisma.workshopCandidate.count({ where })
+    ]);
     
-    // Get assessment assignments for each candidate
-    const candidatesWithAssessments = await Promise.all(
-      workshopCandidates.map(async (wc) => {
-        const assignments = await AssessmentAssignment.find({ workshopCandidateId: wc._id })
-          .populate({
-            path: 'assessmentVersionId',
-            populate: { path: 'assessmentId' }
-          });
-        
-        const assessments = assignments.map(a => ({
-          id: a.assessmentVersionId?.assessmentId?._id,
-          name: a.assessmentVersionId?.assessmentId?.name,
-          code: a.assessmentVersionId?.assessmentId?.code,
-          status: a.status
-        }));
-        
-        return {
-          ...wc.toObject(),
-          assessments,
-          accessKey: wc.candidateId?.accessKey || null
-        };
-      })
-    );
-    
-    // Sort by candidate name alphabetically
-    candidatesWithAssessments.sort((a, b) => {
-      const nameA = (a.candidateId?.name || '').toLowerCase();
-      const nameB = (b.candidateId?.name || '').toLowerCase();
+    const candidatesWithAssessments = workshopCandidates.map(wc => ({
+      ...wc,
+      candidateId: wc.candidate,
+      assessments: wc.assessmentAssignments.map(a => ({
+        id: a.assessmentVersion?.assessment?.id,
+        name: a.assessmentVersion?.assessment?.name,
+        code: a.assessmentVersion?.assessment?.code,
+        status: a.status
+      })),
+      accessKey: wc.candidate?.accessKey || null
+    })).sort((a, b) => {
+      const nameA = (a.candidate?.name || '').toLowerCase();
+      const nameB = (b.candidate?.name || '').toLowerCase();
       return nameA.localeCompare(nameB);
     });
-    
-    const total = await WorkshopCandidate.countDocuments(query);
     
     res.json({
       success: true,
@@ -345,7 +337,7 @@ router.get('/:id/candidates', async (req, res) => {
         page: parseInt(page),
         limit: parseInt(limit),
         total,
-        pages: Math.ceil(total / limit)
+        pages: Math.ceil(total / parseInt(limit))
       }
     });
   } catch (error) {
@@ -362,19 +354,16 @@ router.post('/:id/candidates', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Candidate IDs array is required' });
     }
     
-    const workshopCandidates = candidateIds.map(candidateId => ({
-      workshopId: req.params.id,
-      candidateId,
-      status: 'NOT_INVITED'
-    }));
-    
-    const result = await WorkshopCandidate.insertMany(workshopCandidates, { ordered: false });
-    
-    res.status(201).json({
-      success: true,
-      data: result,
-      count: result.length
+    const created = await prisma.workshopCandidate.createMany({
+      data: candidateIds.map(candidateId => ({
+        workshopId: req.params.id,
+        candidateId,
+        status: 'NOT_INVITED'
+      })),
+      skipDuplicates: true
     });
+    
+    res.status(201).json({ success: true, count: created.count });
   } catch (error) {
     res.status(400).json({ success: false, error: error.message });
   }
@@ -390,30 +379,32 @@ router.post('/:id/add-candidates', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Candidate IDs array is required' });
     }
 
-    // Get the workshop to find its assessment versions
-    const workshop = await Workshop.findById(workshopId);
+    const workshop = await prisma.workshop.findUnique({ where: { id: workshopId } });
     if (!workshop) {
       return res.status(404).json({ success: false, error: 'Workshop not found' });
     }
 
     // Create workshop candidates
-    const workshopCandidatesData = candidateIds.map(candidateId => ({
-      workshopId,
-      candidateId,
-      status: 'NOT_INVITED'
-    }));
-    
-    const createdWorkshopCandidates = await WorkshopCandidate.insertMany(workshopCandidatesData, { ordered: false });
+    const createdWcs = [];
+    for (const candidateId of candidateIds) {
+      try {
+        const wc = await prisma.workshopCandidate.create({
+          data: { workshopId, candidateId, status: 'NOT_INVITED' }
+        });
+        createdWcs.push(wc);
+      } catch (e) {
+        // Skip duplicates
+      }
+    }
 
-    // Use selected assessments from request, these are assessment version IDs
-    const selectedVersionIds = assessmentIds || [];
-    if (selectedVersionIds.length > 0) {
+    // Create assignments
+    if (assessmentIds.length > 0 && createdWcs.length > 0) {
       const assignments = [];
-      for (const wc of createdWorkshopCandidates) {
-        for (const versionId of selectedVersionIds) {
+      for (const wc of createdWcs) {
+        for (const versionId of assessmentIds) {
           const accessCode = generateAccessCode();
           assignments.push({
-            workshopCandidateId: wc._id,
+            workshopCandidateId: wc.id,
             assessmentVersionId: versionId,
             accessCode,
             accessLink: `/assessment/access?code=${accessCode}`,
@@ -424,19 +415,19 @@ router.post('/:id/add-candidates', async (req, res) => {
         }
       }
       if (assignments.length > 0) {
-        await AssessmentAssignment.insertMany(assignments, { ordered: false });
+        await prisma.assessmentAssignment.createMany({ data: assignments, skipDuplicates: true });
       }
     }
 
-    // Populate and return
-    const populatedCandidates = await WorkshopCandidate.find({
-      _id: { $in: createdWorkshopCandidates.map(wc => wc._id) }
-    }).populate('candidateId');
+    const populatedCandidates = await prisma.workshopCandidate.findMany({
+      where: { id: { in: createdWcs.map(wc => wc.id) } },
+      include: { candidate: true }
+    });
 
     res.status(201).json({
       success: true,
       data: populatedCandidates,
-      count: createdWorkshopCandidates.length
+      count: createdWcs.length
     });
   } catch (error) {
     console.error('Error adding candidates:', error);
@@ -454,7 +445,7 @@ router.post('/:id/assign-assessments', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Workshop candidate IDs and assessment version IDs are required' });
     }
 
-    const workshop = await Workshop.findById(workshopId);
+    const workshop = await prisma.workshop.findUnique({ where: { id: workshopId } });
     if (!workshop) {
       return res.status(404).json({ success: false, error: 'Workshop not found' });
     }
@@ -462,10 +453,8 @@ router.post('/:id/assign-assessments', async (req, res) => {
     const assignments = [];
     for (const wcId of workshopCandidateIds) {
       for (const versionId of assessmentVersionIds) {
-        // Check if assignment already exists
-        const existing = await AssessmentAssignment.findOne({
-          workshopCandidateId: wcId,
-          assessmentVersionId: versionId
+        const existing = await prisma.assessmentAssignment.findFirst({
+          where: { workshopCandidateId: wcId, assessmentVersionId: versionId }
         });
         if (!existing) {
           const accessCode = generateAccessCode();
@@ -483,7 +472,7 @@ router.post('/:id/assign-assessments', async (req, res) => {
     }
 
     if (assignments.length > 0) {
-      await AssessmentAssignment.insertMany(assignments, { ordered: false });
+      await prisma.assessmentAssignment.createMany({ data: assignments });
     }
 
     res.json({ 
@@ -501,31 +490,31 @@ router.post('/:id/auto-assign-assessments', async (req, res) => {
   try {
     const workshopId = req.params.id;
     
-    const workshop = await Workshop.findById(workshopId);
+    const workshop = await prisma.workshop.findUnique({
+      where: { id: workshopId },
+      include: { workshopAssessments: true }
+    });
     if (!workshop) {
       return res.status(404).json({ success: false, error: 'Workshop not found' });
     }
 
-    const assessmentVersionIds = workshop.assessmentVersions || [];
+    const assessmentVersionIds = workshop.workshopAssessments.map(wa => wa.assessmentVersionId);
     if (assessmentVersionIds.length === 0) {
       return res.status(400).json({ success: false, error: 'Workshop has no assessments configured' });
     }
 
-    // Get all workshop candidates
-    const workshopCandidates = await WorkshopCandidate.find({ workshopId });
+    const workshopCandidates = await prisma.workshopCandidate.findMany({ where: { workshopId } });
     
     const assignments = [];
     for (const wc of workshopCandidates) {
       for (const versionId of assessmentVersionIds) {
-        // Check if assignment already exists
-        const existing = await AssessmentAssignment.findOne({
-          workshopCandidateId: wc._id,
-          assessmentVersionId: versionId
+        const existing = await prisma.assessmentAssignment.findFirst({
+          where: { workshopCandidateId: wc.id, assessmentVersionId: versionId }
         });
         if (!existing) {
           const accessCode = generateAccessCode();
           assignments.push({
-            workshopCandidateId: wc._id,
+            workshopCandidateId: wc.id,
             assessmentVersionId: versionId,
             accessCode,
             accessLink: `/assessment/access?code=${accessCode}`,
@@ -538,7 +527,7 @@ router.post('/:id/auto-assign-assessments', async (req, res) => {
     }
 
     if (assignments.length > 0) {
-      await AssessmentAssignment.insertMany(assignments, { ordered: false });
+      await prisma.assessmentAssignment.createMany({ data: assignments });
     }
 
     res.json({ 
@@ -555,79 +544,59 @@ router.post('/:id/auto-assign-assessments', async (req, res) => {
 // GET workshop assessment assignments with results
 router.get('/:id/assessments', async (req, res) => {
   try {
-    const workshopCandidates = await WorkshopCandidate.find({ 
-      workshopId: req.params.id 
-    }).populate('candidateId');
-    
-    const workshopCandidateIds = workshopCandidates.map(wc => wc._id);
-    
-    // Get all assignments for this workshop
-    const assignments = await AssessmentAssignment.find({
-      workshopCandidateId: { $in: workshopCandidateIds }
-    })
-    .populate({
-      path: 'workshopCandidateId',
-      populate: { path: 'candidateId' }
-    })
-    .populate({
-      path: 'assessmentVersionId',
-      populate: { path: 'assessmentId' }
+    const workshopCandidates = await prisma.workshopCandidate.findMany({
+      where: { workshopId: req.params.id },
+      include: { candidate: true }
     });
     
-    // Get results for each assignment
-    const assignmentsWithResults = await Promise.all(
-      assignments.map(async (assignment) => {
-        const results = await AssessmentResult.find({ 
-          assignmentId: assignment._id 
-        });
-        
-        const report = await Report.findOne({ 
-          assignmentId: assignment._id 
-        });
-        
-        // Calculate overall score and band
-        let totalScore = 0;
-        let totalMaxScore = 0;
-        let overallBand = null;
-        
-        if (results.length > 0) {
-          totalScore = results.reduce((sum, r) => sum + r.rawScore, 0);
-          totalMaxScore = results.reduce((sum, r) => sum + r.maxPossibleScore, 0);
-          const avgPercentage = totalMaxScore > 0 ? Math.round((totalScore / totalMaxScore) * 100) : 0;
-          
-          // Determine overall band based on average percentage
-          if (avgPercentage >= 80) overallBand = 'EXCEPTIONAL';
-          else if (avgPercentage >= 60) overallBand = 'STRONG';
-          else if (avgPercentage >= 40) overallBand = 'DEVELOPING';
-          else if (avgPercentage >= 20) overallBand = 'EMERGING';
-          else overallBand = 'FOUNDATIONAL';
-        }
-        
-        return {
-          ...assignment.toObject(),
-          results,
-          report,
-          overallScore: {
-            totalScore,
-            totalMaxScore,
-            percentage: totalMaxScore > 0 ? Math.round((totalScore / totalMaxScore) * 100) : 0,
-            overallBand
-          }
-        };
-      })
-    );
+    const workshopCandidateIds = workshopCandidates.map(wc => wc.id);
     
-    // Sort by candidate name alphabetically
-    assignmentsWithResults.sort((a, b) => {
-      const nameA = (a.workshopCandidateId?.candidateId?.name || '').toLowerCase();
-      const nameB = (b.workshopCandidateId?.candidateId?.name || '').toLowerCase();
+    const assignments = await prisma.assessmentAssignment.findMany({
+      where: { workshopCandidateId: { in: workshopCandidateIds } },
+      include: {
+        workshopCandidate: { include: { candidate: true } },
+        assessmentVersion: { include: { assessment: true } },
+        results: true,
+        reports: true
+      }
+    });
+    
+    const assignmentsWithResults = assignments.map(assignment => {
+      let totalScore = 0;
+      let totalMaxScore = 0;
+      let overallBand = null;
+      
+      if (assignment.results.length > 0) {
+        totalScore = assignment.results.reduce((sum, r) => sum + r.rawScore, 0);
+        totalMaxScore = assignment.results.reduce((sum, r) => sum + r.maxPossibleScore, 0);
+        const avgPercentage = totalMaxScore > 0 ? Math.round((totalScore / totalMaxScore) * 100) : 0;
+        
+        if (avgPercentage >= 80) overallBand = 'EXCEPTIONAL';
+        else if (avgPercentage >= 60) overallBand = 'STRONG';
+        else if (avgPercentage >= 40) overallBand = 'DEVELOPING';
+        else if (avgPercentage >= 20) overallBand = 'EMERGING';
+        else overallBand = 'FOUNDATIONAL';
+      }
+      
+      return {
+        ...assignment,
+        workshopCandidateId: assignment.workshopCandidate,
+        assessmentVersionId: assignment.assessmentVersion,
+        report: assignment.reports[0] || null,
+        overallScore: {
+          totalScore,
+          totalMaxScore,
+          percentage: totalMaxScore > 0 ? Math.round((totalScore / totalMaxScore) * 100) : 0,
+          overallBand
+        }
+      };
+    }).sort((a, b) => {
+      const nameA = (a.workshopCandidate?.candidate?.name || '').toLowerCase();
+      const nameB = (b.workshopCandidate?.candidate?.name || '').toLowerCase();
       return nameA.localeCompare(nameB);
     });
     
-    res.json({
-      success: true,
-      data: assignmentsWithResults
-    });
+    res.json({ success: true, data: assignmentsWithResults });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -638,47 +607,52 @@ router.post('/:id/invite', async (req, res) => {
   try {
     const { workshopCandidateIds } = req.body;
     
-    const workshop = await Workshop.findById(req.params.id);
+    const workshop = await prisma.workshop.findUnique({
+      where: { id: req.params.id },
+      include: { workshopAssessments: true }
+    });
     if (!workshop) {
       return res.status(404).json({ success: false, error: 'Workshop not found' });
     }
     
     // Update status to INVITED
-    const result = await WorkshopCandidate.updateMany(
-      { 
-        _id: { $in: workshopCandidateIds },
+    const result = await prisma.workshopCandidate.updateMany({
+      where: {
+        id: { in: workshopCandidateIds },
         workshopId: req.params.id,
         status: 'NOT_INVITED'
       },
-      { 
-        $set: { 
-          status: 'INVITED',
-          invitedAt: new Date()
-        }
-      }
-    );
+      data: { status: 'INVITED', invitedAt: new Date() }
+    });
     
-    // Create assignments for each assessment version in the workshop
-    for (const versionId of workshop.assessmentVersions) {
-      const workshopCandidates = await WorkshopCandidate.find({
-        _id: { $in: workshopCandidateIds }
+    // Create assignments for each assessment version
+    for (const wa of workshop.workshopAssessments) {
+      const workshopCandidates = await prisma.workshopCandidate.findMany({
+        where: { id: { in: workshopCandidateIds } }
       });
       
-      const assignments = workshopCandidates.map(wc => ({
-        workshopCandidateId: wc._id,
-        assessmentVersionId: versionId,
-        accessStart: workshop.startDatetime,
-        accessEnd: workshop.endDatetime,
-        status: 'ASSIGNED'
-      }));
-      
-      await AssessmentAssignment.insertMany(assignments, { ordered: false }).catch(() => {});
+      for (const wc of workshopCandidates) {
+        const existing = await prisma.assessmentAssignment.findFirst({
+          where: { workshopCandidateId: wc.id, assessmentVersionId: wa.assessmentVersionId }
+        });
+        if (!existing) {
+          const accessCode = generateAccessCode();
+          await prisma.assessmentAssignment.create({
+            data: {
+              workshopCandidateId: wc.id,
+              assessmentVersionId: wa.assessmentVersionId,
+              accessCode,
+              accessLink: `/assessment/access?code=${accessCode}`,
+              accessStart: workshop.startDatetime,
+              accessEnd: workshop.endDatetime,
+              status: 'ASSIGNED'
+            }
+          });
+        }
+      }
     }
     
-    res.json({
-      success: true,
-      modifiedCount: result.modifiedCount
-    });
+    res.json({ success: true, modifiedCount: result.count });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

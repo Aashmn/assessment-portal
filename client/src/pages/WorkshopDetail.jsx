@@ -159,84 +159,76 @@ function WorkshopDetail() {
   return (
     <Layout>
       <div className="workshop-detail-page">
-        {/* Breadcrumb & Header */}
+        {/* Workshop Header Card */}
         <motion.div
-          className="page-header-with-breadcrumb"
+          className="workshop-header-card"
           initial={{ opacity: 0, y: -20 }}
           animate={{ opacity: 1, y: 0 }}
         >
-          <div className="breadcrumb">
-            <Link to="/admin/clients" className="breadcrumb-link">Clients</Link>
-            <ChevronRight size={16} />
-            <Link to={`/admin/clients/${clientId}`} className="breadcrumb-link">
+          {/* Breadcrumb */}
+          <nav className="workshop-breadcrumb">
+            <Link to="/admin/clients">Clients</Link>
+            <ChevronRight size={14} />
+            <Link to={`/admin/clients/${clientId}`}>
               {client.name || client.companyName}
             </Link>
-            <ChevronRight size={16} />
-            <span className="breadcrumb-current">{workshop.name}</span>
+            <ChevronRight size={14} />
+            <span>{workshop.name}</span>
+          </nav>
+
+          {/* Title Section */}
+          <div className="workshop-header-main">
+            <button
+              className="workshop-back-btn"
+              onClick={() => navigate(`/admin/clients/${clientId}`)}
+            >
+              <ArrowLeft size={18} />
+            </button>
+            <div className="workshop-header-title">
+              <h1>{workshop.name}</h1>
+              <span className={`status-badge status-${getStatusColor(workshop.status)}`}>
+                {workshop.status?.toLowerCase() === 'active' && <CheckCircle size={12} />}
+                {workshop.status}
+              </span>
+            </div>
           </div>
 
-          <div className="page-header">
-            <div className="page-header-content">
-              <button
-                className="back-button"
-                onClick={() => navigate(`/admin/clients/${clientId}`)}
-              >
-                <ArrowLeft size={20} />
-              </button>
-              <div>
-                <div className="page-title-row">
-                  <h1 className="page-title">{workshop.name}</h1>
-                  <span className={`status-badge status-${getStatusColor(workshop.status)}`}>
-                    {workshop.status?.toLowerCase() === 'active' && <CheckCircle size={14} />}
-                    {workshop.status?.toLowerCase() === 'draft' && <AlertCircle size={14} />}
-                    {workshop.status?.toLowerCase() || workshop.status}
-                  </span>
-                </div>
-                <p className="page-subtitle">
-                  {new Date(workshop.startDatetime || workshop.startDate).toLocaleDateString('en-IN', { 
-                    day: 'numeric', month: 'short', year: 'numeric' 
-                  })} - {new Date(workshop.endDatetime || workshop.endDate).toLocaleDateString('en-IN', { 
-                    day: 'numeric', month: 'short', year: 'numeric' 
-                  })}
-                </p>
-              </div>
-            </div>
-            <div className="page-header-actions">
-              {/* Edit button removed - use edit from workshop list dropdown */}
-            </div>
+          {/* Date */}
+          <div className="workshop-header-date">
+            <Calendar size={14} />
+            <span>
+              {new Date(workshop.startDatetime || workshop.startDate).toLocaleDateString('en-IN', { 
+                day: 'numeric', month: 'short', year: 'numeric' 
+              })} — {new Date(workshop.endDatetime || workshop.endDate).toLocaleDateString('en-IN', { 
+                day: 'numeric', month: 'short', year: 'numeric' 
+              })}
+            </span>
           </div>
-        </motion.div>
 
-        {/* Quick Stats */}
-        <motion.div
-          className="workshop-quick-stats"
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.1 }}
-        >
-          <div className="quick-stat">
-            <div className="quick-stat-value">{stats.totalInvited}</div>
-            <div className="quick-stat-label">Total Invited</div>
-          </div>
-          <div className="quick-stat">
-            <div className="quick-stat-value">{stats.pending}</div>
-            <div className="quick-stat-label">Pending</div>
-          </div>
-          <div className="quick-stat">
-            <div className="quick-stat-value">{stats.inProgress}</div>
-            <div className="quick-stat-label">In Progress</div>
-          </div>
-          <div className="quick-stat">
-            <div className="quick-stat-value">{stats.completed}</div>
-            <div className="quick-stat-label">Completed</div>
-          </div>
-          <div className="quick-stat">
-            <div className="quick-stat-value">
-              {stats.totalInvited > 0 
-                ? Math.round((stats.completed / stats.totalInvited) * 100) 
-                : 0}%
+          {/* Stats Row */}
+          <div className="workshop-stats-row">
+            <div className="workshop-stat-item">
+              <span className="stat-number">{stats.totalInvited}</span>
+              <span className="stat-label">Total Invited</span>
             </div>
-            <div className="quick-stat-label">Completion Rate</div>
+            <div className="workshop-stat-item">
+              <span className="stat-number">{stats.pending}</span>
+              <span className="stat-label">Pending</span>
+            </div>
+            <div className="workshop-stat-item">
+              <span className="stat-number">{stats.inProgress}</span>
+              <span className="stat-label">In Progress</span>
+            </div>
+            <div className="workshop-stat-item">
+              <span className="stat-number">{stats.completed}</span>
+              <span className="stat-label">Completed</span>
+            </div>
+            <div className="workshop-stat-item">
+              <span className="stat-number">
+                {stats.totalInvited > 0 ? Math.round((stats.completed / stats.totalInvited) * 100) : 0}%
+              </span>
+              <span className="stat-label">Completion Rate</span>
+            </div>
           </div>
         </motion.div>
 
